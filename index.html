@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lunch Kaki</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eaf2ef;--card:#fff;--ink:#1f2a28;--jade:#0f6b5c;--kopi:#6b3f2a;--red:#b8322a;--line:#c5d8d2}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Figtree,system-ui,sans-serif}
+header{background:var(--jade);color:#fff;padding:20px 16px}header div,main{max-width:960px;margin:auto}
+h1,h2,h3{font-family:'Bricolage Grotesque',system-ui,sans-serif;margin:0 0 10px}h1{font-size:2rem}
+main{padding:16px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));align-items:start}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+input,select,button{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);max-width:100%}
+input,select{width:100%;margin-bottom:8px}header input{width:auto;margin:0}
+button{cursor:pointer;font-weight:600}.main{background:var(--jade);color:#fff;width:100%}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #e9a23b}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:8px 0}
+.row span{flex:1;overflow-wrap:anywhere}.row button{padding:4px 10px;font-size:.85rem}.del{color:var(--red)}
+.chit{border-top:5px solid var(--kopi);background:#fbf7f0;padding:12px;margin-bottom:12px}
+.chit div{margin-bottom:6px}small{color:#56635f}#msg{color:var(--red);font-weight:600;padding:0 16px;text-align:center}
+</style></head><body>
+<header><div><h1>Lunch Kaki</h1><label>Orders for <input type="date" id="date"></label></div></header>
+<p id="msg" role="status"></p>
+<main>
+<section><h2 id="formTitle">Add an order</h2>
+  <select id="who" aria-label="Person"></select>
+  <select id="item" aria-label="Item"></select>
+  <input id="qty" type="number" min="1" value="1" aria-label="Quantity">
+  <input id="note" maxlength="80" placeholder="Remarks, e.g. siew dai, no chilli">
+  <button class="main" id="save">Add order</button>
+  <h3 style="margin-top:20px">Everyone’s orders</h3><div id="orders"></div>
+</section>
+<section><h2>Summary by shop</h2><div id="summary"></div><button class="main" id="copy">Copy summary</button></section>
+<section><h2>People</h2>
+  <input id="pname" maxlength="40" placeholder="Name"><button class="main" id="addPerson">Add person</button><div id="people"></div>
+</section>
+<section><h2>Menu</h2>
+  <input id="mname" maxlength="60" placeholder="Item, e.g. Teh C peng">
+  <input id="mshop" maxlength="40" placeholder="Shop, e.g. Drinks stall" list="shops"><datalist id="shops"></datalist>
+  <select id="mtype" aria-label="Category"><option>Drink</option><option>Food</option><option>Dessert</option></select>
+  <button class="main" id="addItem">Add to menu</button><div id="menu"></div>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Singapore' });
+let data = { menu: [], people: [], orders: [] }, editing = null, last = '';
+$('date').value = today();
+
+async function call(url, opts) {
+  const r = await fetch(url, opts), j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Something went wrong. Refresh and try again.');
+  return j;
+}
+async function load() {
+  const date = $('date').value;
+  if (!date) return;
+  try {
+    const j = await call('/api/data?date=' + date);
+    if (date !== $('date').value) return;
+    $('msg').textContent = '';
+    if (JSON.stringify(j) !== last) { last = JSON.stringify(j); data = j; render(); }
+  } catch (e) { $('msg').textContent = e.message; }
+}
+async function put(col, id, value, date = $('date').value) {
+  try {
+    await call('/api/data', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ col, id, value, date }) });
+    await load(); return true;
+  } catch (e) { $('msg').textContent = e.message; return false; }
+}
+function options(el, html, first) {
+  const v = el.value;
+  el.innerHTML = '<option value="">' + first + '</option>' + html;
+  el.value = v;
+}
+const row = (text, buttons) => '<div class="row"><span>' + text + '</span>' + buttons + '</div>';
+const btn = (act, id, label, cls = '') => `<button class="${cls}" data-act="${act}" data-id="${id}">${label}</button>`;
+const byShop = list => list.reduce((m, x) => ((m[x.shop] ||= []).push(x), m), Object.create(null));
+
+function render() {
+  const { menu, people, orders } = data;
+  const past = $('date').value !== today();
+  options($('who'), people.map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join(''), 'Who is ordering?');
+  options($('item'), Object.entries(byShop(menu)).map(([s, l]) => `<optgroup label="${esc(s)}">` +
+    l.map(m => `<option value="${m.id}">${esc(m.name)} (${esc(m.type)})</option>`).join('') + '</optgroup>').join(''), 'What would they like?');
+  $('shops').innerHTML = Object.keys(byShop(menu)).map(s => `<option value="${esc(s)}">`).join('');
+  $('orders').innerHTML = orders.map(o => row(`<b>${esc(o.person)}</b>: ${o.qty} × ${esc(o.name)}<br><small>${esc(o.shop)} ${o.note ? '(' + esc(o.note) + ')' : ''}</small>`,
+    (past ? btn('again', o.id, 'Order again today') : '') + btn('edit', o.id, 'Edit') + btn('orders', o.id, 'Remove', 'del'))).join('') || '<p>No orders yet. Add people and menu items, then place the first order.</p>';
+  $('summary').innerHTML = Object.entries(byShop(orders)).map(([shop, list]) => {
+    const lines = Object.create(null);
+    list.forEach(o => {
+      const k = o.name + (o.note ? ' (' + o.note + ')' : '');
+      lines[k] ||= { qty: 0, who: [] };
+      lines[k].qty += o.qty; lines[k].who.push(o.person);
+    });
+    return `<div class="chit"><h3>${esc(shop)}</h3>` + Object.entries(lines).map(([k, v]) =>
+      `<div><b>${v.qty} × ${esc(k)}</b><br><small>${esc(v.who.join(', '))}</small></div>`).join('') +
+      `<small>Total items: ${list.reduce((n, o) => n + o.qty, 0)}</small></div>`;
+  }).join('') || '<p>Orders will be grouped here by shop.</p>';
+  $('people').innerHTML = people.map(p => row(esc(p.name), btn('people', p.id, 'Remove', 'del'))).join('');
+  $('menu').innerHTML = menu.slice().sort((a, b) => a.shop.localeCompare(b.shop)).map(m =>
+    row(`${esc(m.name)}<br><small>${esc(m.shop)}, ${esc(m.type)}</small>`, btn('menu', m.id, 'Remove', 'del'))).join('');
+}
+function reset() {
+  editing = null; $('who').value = $('item').value = $('note').value = ''; $('qty').value = 1;
+  $('formTitle').textContent = 'Add an order'; $('save').textContent = 'Add order';
+}
+$('save').onclick = async () => {
+  const m = data.menu.find(x => x.id === $('item').value);
+  const src = m || (editing && editing.order), person = $('who').value;
+  if (!person || !src) return $('msg').textContent = 'Choose a person and an item.';
+  const ok = await put('orders', editing ? editing.order.id : uid(), { person, name: src.name, shop: src.shop, type: src.type,
+    qty: Math.max(1, parseInt($('qty').value) || 1), note: $('note').value.trim() });
+  if (ok) reset();
+};
+$('addPerson').onclick = async () => {
+  const name = $('pname').value.trim();
+  if (!name) return;
+  if (data.people.some(p => p.name.toLowerCase() === name.toLowerCase())) return $('msg').textContent = 'That name is already on the list.';
+  if (await put('people', uid(), { name })) $('pname').value = '';
+};
+$('addItem').onclick = async () => {
+  const name = $('mname').value.trim(), shop = $('mshop').value.trim();
+  if (!name || !shop) return $('msg').textContent = 'Enter both the item and the shop.';
+  if (await put('menu', uid(), { name, shop, type: $('mtype').value })) $('mname').value = '';
+};
+document.onclick = e => {
+  const { act, id } = e.target.dataset;
+  if (!act) return;
+  const o = data.orders.find(x => x.id === id);
+  if (act === 'edit') {
+    editing = { order: o };
+    $('who').value = o.person;
+    const m = data.menu.find(x => x.name === o.name && x.shop === o.shop);
+    $('item').value = m ? m.id : ''; $('qty').value = o.qty; $('note').value = o.note;
+    $('formTitle').textContent = 'Edit order'; $('save').textContent = 'Save changes';
+    $('formTitle').scrollIntoView({ behavior: 'smooth' });
+  } else if (act === 'again') {
+    const { id: _, ...copy } = o;
+    put('orders', uid(), copy, today()).then(ok => { if (ok) $('msg').textContent = 'Added to today’s orders.'; });
+  } else if (confirm('Remove this entry?')) put(act, id, null);
+};
+$('copy').onclick = () => {
+  const text = 'Lunch ' + $('date').value + '\n' + Object.entries(byShop(data.orders)).map(([s, l]) =>
+    '\n' + s + '\n' + l.map(o => `- ${o.qty} x ${o.name}${o.note ? ' (' + o.note + ')' : ''}: ${o.person}`).join('\n')).join('\n');
+  navigator.clipboard.writeText(text).then(() => $('copy').textContent = 'Copied', () => $('msg').textContent = 'Could not copy.');
+  setTimeout(() => $('copy').textContent = 'Copy summary', 2000);
+};
+$('date').onchange = () => { reset(); last = ''; data.orders = []; render(); load(); };
+setInterval(() => { if (!document.hidden) load(); }, 15000);
+render(); load();
+</script></body></html>
